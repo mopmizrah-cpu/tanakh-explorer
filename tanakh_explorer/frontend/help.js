@@ -438,7 +438,8 @@ function attachHelp(root, pageId) {
 function watchHelp(getPageId) {
   let pending = false;
   const run = () => { pending = false; attachHelp(document.body, getPageId()); };
-  new MutationObserver(() => { if (!pending) { pending = true; requestAnimationFrame(run); } })
+  // a timer, not requestAnimationFrame: rAF does not fire in a background or hidden tab
+  new MutationObserver(() => { if (!pending) { pending = true; setTimeout(run, 30); } })
     .observe(document.body, { childList: true, subtree: true });
   run();
 }
