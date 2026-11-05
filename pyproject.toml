@@ -23,6 +23,14 @@ include = ["tanakh_explorer*"]
 [tool.setuptools.package-data]
 tanakh_explorer = ["frontend/*", "frontend/fonts/*"]
 
+# Vercel: the FastAPI app, and the build step that downloads, builds and
+# validates the Tanakh during every deployment (the build fails if validation fails).
+[tool.vercel]
+entrypoint = "tanakh_explorer.api.app:app"
+
+[tool.vercel.scripts]
+build = "python -m tanakh_explorer setup"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

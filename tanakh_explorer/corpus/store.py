@@ -51,8 +51,11 @@ def build(log=print) -> Corpus:
         "cache_version": CACHE_VERSION,
     })
     config.BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    write_sqlite(corpus)
-    log(f"wrote {config.CORPUS_DB}")
+    if config.SKIP_SQLITE:
+        log("skipped the SQLite copy (TANAKH_SKIP_SQLITE=1)")
+    else:
+        write_sqlite(corpus)
+        log(f"wrote {config.CORPUS_DB}")
     with open(CACHE, "wb") as f:
         pickle.dump(corpus, f, protocol=pickle.HIGHEST_PROTOCOL)
     log(f"built corpus in {time.time() - t0:.1f}s")

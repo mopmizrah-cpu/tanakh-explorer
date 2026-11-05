@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "tanakh_explorer/api/app.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{data/raw/mam/**,data/raw/wlc/**,tests/**,docs/**,tools/**,.github/**,.venv/**}"
+    }
+  }
+}

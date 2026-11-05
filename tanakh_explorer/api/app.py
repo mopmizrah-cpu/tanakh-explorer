@@ -54,8 +54,14 @@ def corpus():
     return load_corpus()
 
 
+def _public_only_blocked(what: str):
+    if config.PUBLIC:
+        raise HTTPException(403, f"{what} אינו זמין בגרסה הציבורית של האתר. אפשר להפעיל אותו בהתקנה מקומית.")
+
+
 def _save(kind: str, title: str, req: dict, res: dict) -> dict:
-    if req.get("save", True):
+    # in public mode every visitor keeps their own history in their browser
+    if req.get("save", True) and not config.PUBLIC:
         stored = dict(res)
         if isinstance(stored.get("results"), list):
             stored["results"] = stored["results"][:200]
@@ -73,7 +79,10 @@ def meta():
     for s in secs:
         per_book[s.book] = per_book.get(s.book, 0) + 1
     return {
-        "version": __version__,
+        "version": __version__, "public": config.PUBLIC,
+        "public_limits": {"constant_skips": config.PUBLIC_MAX_CONSTANT_SKIPS,
+                          "variable_range": config.PUBLIC_MAX_VARIABLE_RANGE,
+                          "variable_letters": config.PUBLIC_MAX_VARIABLE_LETTERS} if config.PUBLIC else None,
         "source": c.source_info,
         "books": [{"osis": b.osis, "he": b.he, "group": b.group, "section": b.section, "chapters": b.chapters,
                    "masoretic_sections": per_book.get(b.osis, 0)} for b in BOOKS],
@@ -206,8 +215,33 @@ def scan_estimate(req: dict = Body(...)):
     return S.estimate_scan(corpus(), req)
 
 
+@app.post("/api/scan/run")
+def scan_run(req: dict = Body(...)):
+    """Run a full skip scan inside the request and return a finished job
+    record. Used by the public site, where background jobs cannot outlive
+    the request; the scan size is bounded so it finishes in time."""
+    letters = len([ch for ch in req.get("query", "") if "א" <= ch <= "ת"])
+    lo, hi = int(req.get("skip_min", 1)), int(req.get("skip_max", 50))
+    if hi < lo:
+        raise ValueError("הדילוג המקסימלי קטן מהמינימלי")
+    if req.get("variable"):
+        if config.PUBLIC and (hi - lo + 1 > config.PUBLIC_MAX_VARIABLE_RANGE or letters > config.PUBLIC_MAX_VARIABLE_LETTERS):
+            raise ValueError(f"באתר הציבורי סריקת דילוגים משתנים מוגבלת לטווח של {config.PUBLIC_MAX_VARIABLE_RANGE} "
+                             f"ערכים ולמילה של עד {config.PUBLIC_MAX_VARIABLE_LETTERS} אותיות")
+        kind = "variable_scan"
+        result = S.variable_skip_scan(corpus(), dict(req, limit=min(int(req.get("limit", 200)), 500)))
+    else:
+        if config.PUBLIC and hi - lo + 1 > config.PUBLIC_MAX_CONSTANT_SKIPS:
+            raise ValueError(f"באתר הציבורי סריקת דילוג קבוע מוגבלת ל־{config.PUBLIC_MAX_CONSTANT_SKIPS:,} ערכי דילוג")
+        kind = "constant_scan"
+        result = S.constant_skip_scan(corpus(), req)
+        result["skips_checked"] = result["skips_requested"] = hi - lo + 1
+    return {"id": None, "kind": kind, "request": req, "status": "done", "progress": 1.0, "result": result}
+
+
 @app.post("/api/scan/start")
 def scan_start(req: dict = Body(...)):
+    _public_only_blocked("סריקה ברקע")
     kind = "variable_scan" if req.get("variable") else "constant_scan"
     return {"job_id": jobs.start(kind, req)}
 
@@ -263,6 +297,7 @@ def calc_letters(req: dict = Body(...)):
 
 @app.post("/api/custom-methods")
 def custom_add(req: dict = Body(...)):
+    _public_only_blocked("הוספת שיטה מותאמת אישית")
     m = G.register_custom(req["slug"], req["name_he"], req["values"], req.get("description", ""))
     db.save_custom(req["slug"], req["name_he"], req["values"], req.get("description", ""))
     return m.to_dict()
@@ -270,6 +305,7 @@ def custom_add(req: dict = Body(...)):
 
 @app.delete("/api/custom-methods/{slug}")
 def custom_delete(slug: str):
+    _public_only_blocked("מחיקת שיטה מותאמת אישית")
     G.remove_custom(slug)
     db.delete_custom(slug)
     return {"ok": True}
@@ -323,6 +359,7 @@ def validation_report():
 
 @app.post("/api/validation/run")
 def validation_run():
+    _public_only_blocked("הרצת האימות מחדש")
     return run_checks(corpus())
 
 

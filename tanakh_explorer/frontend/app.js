@@ -69,6 +69,27 @@ function card(title, ...children) {
 function loading(el, msg = "מחפש…") { el.innerHTML = ""; el.append(h("div", { class: "loading" }, msg)); }
 function showError(el, e) { el.innerHTML = ""; el.append(h("div", { class: "card err" }, "שגיאה: " + e.message)); }
 
+// ---------------------------------------------------------------- history in the browser (public site)
+const LOCAL_HISTORY_MAX = 40;
+const localHistory = {
+  all() { return store.get("history", []); },
+  add(kind, title, request, result) {
+    if (!META || !META.public || !kind) return;
+    const r = { ...result };
+    if (Array.isArray(r.results)) r.results = r.results.slice(0, 30);
+    for (const k of Object.keys(r)) if (k.startsWith("_")) delete r[k];
+    const entry = { id: Date.now(), ts: new Date().toLocaleString("he-IL"), kind, title, request, total: result.total ?? null, result: r };
+    let list = [entry, ...this.all()].slice(0, LOCAL_HISTORY_MAX);
+    // drop the oldest entries until the list fits in the browser's storage
+    while (list.length) {
+      try { localStorage.setItem("te:history", JSON.stringify(list)); return; } catch { list = list.slice(0, -1); }
+    }
+  },
+  get(id) { return this.all().find((x) => x.id === id); },
+  remove(id) { store.set("history", this.all().filter((x) => x.id !== id)); },
+};
+function pageTitle() { const p = PAGES.find((x) => x.id === CURRENT_PAGE); return p ? p.title : ""; }
+
 // ---------------------------------------------------------------- scope picker
 class ScopePicker {
   constructor() {
@@ -256,6 +277,7 @@ async function runSearch(el, path, buildReq, extraHead) {
       const req = { ...globals(), ...buildReq(), offset, limit: 50 };
       const res = await api(path, req);
       res._offset = offset; res._limit = 50; res._kind = PATH_KIND[path]; res._req = req;
+      if (offset === 0) localHistory.add(res._kind, `${pageTitle()}: ${req.query ?? req.target ?? ""}`, req, res);
       renderResults(el, res, go, typeof extraHead === "function" ? extraHead(res) : extraHead);
     } catch (e) { showError(el, e); }
   };
@@ -422,6 +444,15 @@ page("skips", "חיפוש דילוגים", "דילוג קבוע, דילוג מש
   async function startScan() {
     try {
       const e = await api("/api/scan/estimate", scanReq());
+      if (META.public) {
+        loading(scanOut, "סורק… (" + e.explanation + ")");
+        const job = await api("/api/scan/run", scanReq());
+        scanOut.innerHTML = "";
+        scanOut.append(h("div", { class: "hint" }, e.explanation));
+        const res = h("div"); scanOut.append(res); renderJobResult(res, job);
+        localHistory.add(job.kind, `סריקת דילוגים: ${q.value}`, job.request, job.result);
+        return;
+      }
       const { job_id } = await api("/api/scan/start", scanReq());
       watchJob(job_id, scanOut, e.explanation);
     } catch (err) { showError(scanOut, err); }
@@ -603,7 +634,7 @@ page("gematria", "כל סוגי הגימטריה", "מחשבון מפורט לכ
     h("div", { class: "actions" }, h("button", { class: "btn secondary", onclick: () => calc() }, "חשב בשיטה זו"),
       h("button", { class: "btn", onclick: () => go() }, "חפש בתנ״ך"),
       h("button", { class: "btn", onclick: () => all() }, "חיפוש בכל סוגי הגימטריה")), calcOut),
-  card("שיטה מותאמת אישית", h("div", { class: "hint" }, "הגדירו ערך לכל אחת מ־22 האותיות (ואופציונלית לסופיות). השיטה תסווג כ״מותאמת אישית״ ולא כמסורתית."),
+  META.public ? null : card("שיטה מותאמת אישית", h("div", { class: "hint" }, "הגדירו ערך לכל אחת מ־22 האותיות (ואופציונלית לסופיות). השיטה תסווג כ״מותאמת אישית״ ולא כמסורתית."),
     h("div", { class: "row" }, field("מזהה (אותיות לטיניות)", h("input", { id: "c-slug", type: "text", dir: "ltr", value: "my_method" })),
       field("שם", h("input", { id: "c-name", type: "text", value: "השיטה שלי" })),
       field("ערכים (JSON)", h("textarea", { id: "c-vals", rows: 2, dir: "ltr", cols: 60 }, JSON.stringify(Object.fromEntries([..."אבגדהוזחטיכלמנסעפצקרשת"].map((c, i) => [c, i + 1])))), "wide")),
@@ -625,7 +656,9 @@ page("gematria", "כל סוגי הגימטריה", "מחשבון מפורט לכ
   async function all() {
     loading(out, "מחשב את כל השיטות…");
     try {
-      const r = await api("/api/search/gematria-all", { ...globals(), query: q.value, n_max: +$("#g-nmax").value, scope: scope.value() });
+      const req = { ...globals(), query: q.value, n_max: +$("#g-nmax").value, scope: scope.value() };
+      const r = await api("/api/search/gematria-all", req);
+      localHistory.add("gematria_all", `כל הגימטריות: ${q.value}`, req, r);
       out.innerHTML = "";
       const tbl = h("table", { class: "grid" }, h("tr", {}, h("th", {}, "שיטה"), h("th", {}, "קטגוריה"), h("th", {}, "ערך השאילתה"), h("th", {}, "מספר התאמות"), h("th", {}, "")));
       for (const row of r.rows) {
@@ -695,7 +728,9 @@ page("transform", "חילופי אותיות", "א״ת ב״ש, אלב״ם, אכ�
   async function all() {
     loading(out, "בודק את כל השיטות…");
     try {
-      const r = await api("/api/search/transform-all", { ...globals(), query: q.value, search_mode: $("#t-mode").value, skips: parseList($("#t-skips").value), scope: scope.value() });
+      const req = { ...globals(), query: q.value, search_mode: $("#t-mode").value, skips: parseList($("#t-skips").value), scope: scope.value() };
+      const r = await api("/api/search/transform-all", req);
+      localHistory.add("transform_all", `כל החילופים: ${q.value}`, req, r);
       out.innerHTML = "";
       const tbl = h("table", { class: "grid" }, h("tr", {}, h("th", {}, "שיטה"), h("th", {}, "תוצאת החילוף"), h("th", {}, "התאמות (" + r.search_mode_he + ")")));
       r.rows.forEach((x) => tbl.append(h("tr", {}, h("td", {}, x.name_he), h("td", { class: "l" }, x.output), h("td", {}, x.count))));
@@ -705,7 +740,9 @@ page("transform", "חילופי אותיות", "א״ת ב״ש, אלב״ם, אכ�
   async function allCombined() {
     loading(out, "מחשב את כל הצירופים…");
     try {
-      const r = await api("/api/search/all-combined", { ...globals(), query: q.value, scope: scope.value() });
+      const req = { ...globals(), query: q.value, scope: scope.value() };
+      const r = await api("/api/search/all-combined", req);
+      localHistory.add("all_combined", `כל הגימטריות והחילופים: ${q.value}`, req, r);
       out.innerHTML = "";
       const tbl = h("table", { class: "grid" }, h("tr", {}, h("th", {}, "חילוף"), h("th", {}, "טקסט"), h("th", {}, "שיטת גימטריה"), h("th", {}, "ערך"), h("th", {}, "מילים בעלות ערך זה")));
       r.rows.forEach((x) => tbl.append(h("tr", {}, h("td", {}, x.transformation_he), h("td", { class: "l" }, x.text), h("td", {}, x.method_he), h("td", {}, x.value), h("td", {}, x.count))));
@@ -795,7 +832,9 @@ page("builder", "בניית חיפוש משולב", "הרכבת חיפוש מכ�
   async function run() {
     loading(out);
     try {
-      const res = await api("/api/search/pipeline", { ...globals(), query: q.value, steps, scope: scope.value(), limit: 50 });
+      const preq = { ...globals(), query: q.value, steps, scope: scope.value(), limit: 50 };
+      const res = await api("/api/search/pipeline", preq);
+      if (res.ok) localHistory.add("pipeline", `חיפוש משולב: ${q.value}`, preq, res);
       out.innerHTML = "";
       if (!res.ok) { out.append(card(null, ...res.errors.map((e) => h("div", { class: "err" }, e)))); return; }
       const trace = card("מעקב השלבים (ניתן לשחזור)", exportControl({ kind: "pipeline", request: { query: q.value, steps }, result: res }), h("ol", { class: "steps" }, ...res.trace.map((t) =>
@@ -1003,7 +1042,9 @@ page("reader", "קורא תנ״ך", "הצגת התנ״ך כולו: ניקוד, �
 // 11 — validation
 page("validation", "תקינות הנתונים", "דוח אימות אוטומטי של התנ״ך ביחס למקור ולמקור ביקורת בלתי תלוי.", (root) => {
   const out = h("div");
-  root.append(card(null, h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => run() }, "הרץ אימות מחדש (כ־30 שניות)"))), out);
+  root.append(META.public
+    ? card(null, h("div", { class: "hint" }, "הדוח נוצר בזמן בניית האתר, מהטקסט שהאתר משתמש בו. הרצה מחדש זמינה בהתקנה מקומית."))
+    : card(null, h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => run() }, "הרץ אימות מחדש (כ־30 שניות)"))), out);
   const ST = { pass: "עבר", fail: "נכשל", warn: "לבדיקה", info: "מידע", not_run: "לא בוצע", incomplete: "לא הושלם" };
   function draw(r) {
     out.innerHTML = "";
@@ -1029,29 +1070,39 @@ page("history", "היסטוריית חיפושים", "כל חיפוש נשמר �
   fmtSel.addEventListener("change", () => store.set("export-format", fmtSel.value));
   const allChk = h("input", { type: "checkbox", checked: true });
   root.append(out, detail);
+  const local = META.public;
   async function load() {
     try {
-      const rows = await api("/api/history");
+      const rows = local ? localHistory.all() : await api("/api/history");
       out.innerHTML = "";
       const tbl = h("table", { class: "grid" }, h("tr", {}, h("th", {}, "מס׳"), h("th", {}, "זמן"), h("th", {}, "חיפוש"), h("th", {}, "תוצאות"), h("th", {}, "")));
       for (const r of rows) {
         tbl.append(h("tr", {}, h("td", {}, r.id), h("td", {}, r.ts), h("td", {}, r.title), h("td", {}, r.total ?? ""),
           h("td", {}, h("span", { class: "row" }, h("button", { class: "btn small secondary", onclick: () => open(r.id) }, "פתח"),
-            h("button", { class: "btn small secondary", onclick: async (e) => {
-              try { await downloadResponse(await fetch(`/api/history/${r.id}/export?format=${fmtSel.value}&all=${allChk.checked}`)); }
-              catch (err) { alert(err.message); }
+            h("button", { class: "btn small secondary", onclick: async () => {
+              try {
+                if (local) {
+                  const body = { format: fmtSel.value, kind: r.kind, request: r.request, result: r.result, title: r.title, all: allChk.checked };
+                  await downloadResponse(await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+                } else {
+                  await downloadResponse(await fetch(`/api/history/${r.id}/export?format=${fmtSel.value}&all=${allChk.checked}`));
+                }
+              } catch (err) { alert(err.message); }
             } }, "ייצוא"),
-            h("button", { class: "btn small secondary", onclick: async () => { await api(`/api/history/${r.id}`, undefined, "DELETE"); load(); } }, "מחק")))));
+            h("button", { class: "btn small secondary", onclick: async () => {
+              if (local) localHistory.remove(r.id); else await api(`/api/history/${r.id}`, undefined, "DELETE");
+              load();
+            } }, "מחק")))));
       }
-      out.append(card(`${rows.length} חיפושים שמורים`, h("div", { class: "row" }, field("פורמט ייצוא", fmtSel), h("label", { class: "check" }, allChk, "ייצוא כל התוצאות (עד 5,000)")),
+      out.append(card(`${rows.length} חיפושים שמורים`, local ? h("div", { class: "hint" }, `ההיסטוריה נשמרת בדפדפן שלך בלבד (עד ${LOCAL_HISTORY_MAX} חיפושים אחרונים), ואינה נראית למשתמשים אחרים.`) : null, h("div", { class: "row" }, field("פורמט ייצוא", fmtSel), h("label", { class: "check" }, allChk, "ייצוא כל התוצאות (עד 5,000)")),
         h("div", { class: "scroll" }, tbl)));
     } catch (e) { showError(out, e); }
   }
   async function open(id) {
-    const r = await api(`/api/history/${id}`);
+    const r = local ? localHistory.get(id) : await api(`/api/history/${id}`);
     detail.innerHTML = "";
     detail.append(card(`${r.title} · ${r.ts}`, h("details", { class: "calc" }, h("summary", {}, "הגדרות החיפוש המלאות"), h("pre", { class: "json" }, JSON.stringify(r.request, null, 1)))));
-    const res = r.result; res.history_id = r.id; res._kind = r.kind; res._req = r.request;
+    const res = r.result; if (!local) res.history_id = r.id; res._kind = r.kind; res._req = r.request;
     if (Array.isArray(res.results)) { const d = h("div"); detail.append(d); renderResults(d, res); }
     else detail.append(card(null, h("pre", { class: "json" }, JSON.stringify(res, null, 1).slice(0, 30000))));
     detail.scrollIntoView({ behavior: "smooth" });
